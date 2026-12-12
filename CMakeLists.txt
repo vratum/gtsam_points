@@ -15,6 +15,7 @@ option(BUILD_DEMO "Build demo programs" OFF)
 option(BUILD_EXAMPLE "Build example programs" OFF)
 option(BUILD_TOOLS "Build tools" OFF)
 option(BUILD_WITH_TBB "Build with TBB support" OFF)
+option(PARALLEL_RELINEARIZATION "Parallel independent CPU relinearization with ordered cache commits" OFF)
 option(BUILD_WITH_OPENMP "Build with OpenMP support" ON)
 option(BUILD_WITH_CUDA "Build with GPU support" OFF)
 option(BUILD_WITH_CUDA_MULTIARCH "Build with CUDA multi-architecture support" OFF)
@@ -227,6 +228,12 @@ target_link_libraries(gtsam_points
   $<TARGET_NAME_IF_EXISTS:TBB::tbb>
   $<TARGET_NAME_IF_EXISTS:OpenMP::OpenMP_CXX>
 )
+if(PARALLEL_RELINEARIZATION)
+  if(NOT BUILD_WITH_TBB)
+    message(FATAL_ERROR "Parallel relinearization requires BUILD_WITH_TBB")
+  endif()
+  target_compile_definitions(gtsam_points PRIVATE GTSAM_POINTS_PARALLEL_RELINEARIZATION)
+endif()
 set_target_properties(gtsam_points PROPERTIES
   VERSION   ${PROJECT_VERSION}
   SOVERSION 1

@@ -33,6 +33,11 @@
 #include <utility>
 #include <variant>
 #include <cassert>
+#include <unordered_set>
+#include <gtsam_points/config.hpp>
+#ifdef GTSAM_POINTS_PARALLEL_RELINEARIZATION
+#include <tbb/parallel_for.h>
+#endif
 
 using namespace std;
 
@@ -88,6 +93,14 @@ ISAM2Ext::relinearizeAffectedFactors(const ISAM2UpdateParams& updateParams, cons
   linearization_hook->clear();
   std::vector<FactorIndex> gpu_factor_indices;
 
+#ifdef GTSAM_POINTS_PARALLEL_RELINEARIZATION
+  struct Job { FactorIndex index; size_t output; };
+  std::vector<Job> jobs;
+  std::unordered_set<const gtsam::NonlinearFactor*> objects;
+  bool distinct_objects = true;
+  for (const FactorIndex idx : candidates)
+    if (!objects.insert(nonlinearFactors_[idx].get()).second) distinct_objects = false;
+#endif
   for (const FactorIndex idx : candidates) {
     bool inside = true;
     bool useCachedLinear = params_.cacheLinearizedFactors;
@@ -112,6 +125,15 @@ ISAM2Ext::relinearizeAffectedFactors(const ISAM2UpdateParams& updateParams, cons
         }
         // non GPU factor
         else {
+#ifdef GTSAM_POINTS_PARALLEL_RELINEARIZATION
+          // A factor's correspondence cache is mutable. Distinct objects only;
+          // non-sendable/shared instances keep the original owner-thread path.
+          if (distinct_objects && nonlinearFactors_[idx]->sendable()) {
+            jobs.push_back({idx, linearized.size()});
+            linearized.push_back(gtsam::GaussianFactor::shared_ptr());
+            continue;
+          }
+#endif
           auto linearFactor = nonlinearFactors_[idx]->linearize(theta_);
           linearized.push_back(linearFactor);
           if (params_.cacheLinearizedFactors) {
@@ -124,6 +146,18 @@ ISAM2Ext::relinearizeAffectedFactors(const ISAM2UpdateParams& updateParams, cons
       }
     }
   }
+#ifdef GTSAM_POINTS_PARALLEL_RELINEARIZATION
+  // Fixed output slots preserve candidate order. theta_ and graph containers
+  // are read-only while workers linearize independent factors; no ISAM2 update
+  // or hook mutation is allowed until every task has completed.
+  tbb::parallel_for(size_t(0), jobs.size(), [&](size_t i) {
+    const auto job = jobs[i];
+    linearized[job.output] = nonlinearFactors_[job.index]->linearize(theta_);
+  });
+  // Publish linearization cache updates serially on the graph owner.
+  if (params_.cacheLinearizedFactors)
+    for (const auto& job : jobs) linearFactors_[job.index] = linearized[job.output];
+#endif
   gttoc(check_candidates_and_linearize);
 
   auto linear_factors_gpu = linearization_hook->calc_linear_factors(theta_);
